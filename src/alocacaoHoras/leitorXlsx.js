@@ -50,3 +50,21 @@ export function dataDoArquivo(file) {
   const p = n => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
 }
+
+export async function lerTodasAbas(file) {
+  const buffer = await file.arrayBuffer()
+  const wb = XLSX.read(buffer, { type: 'array' })
+  const abas = {}
+  for (const nomeAba of wb.SheetNames) {
+    const ws = wb.Sheets[nomeAba]
+    if (!ws || !ws['!ref']) continue
+    const rg = XLSX.utils.decode_range(ws['!ref'])
+    const matriz = XLSX.utils.sheet_to_json(ws, {
+      header: 1, defval: null, raw: true, blankrows: true,
+      range: { s: { r: 0, c: 0 }, e: { r: rg.e.r, c: rg.e.c } },
+    })
+    abas[nomeAba] = []
+    matriz.forEach((row, i) => { abas[nomeAba][i + 1] = [null, ...row] })
+  }
+  return { nomeAba: wb.SheetNames[0], abas, linhas: abas[wb.SheetNames[0]] }
+}

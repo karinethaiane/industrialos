@@ -183,176 +183,45 @@ ws.page_margins.left = ws.page_margins.right = 0.4
 ws.oddFooter.center.text = 'Página &P de &N'
 ws.oddFooter.center.size = 8
 
-# ---------- Aba Resumo ----------
-rs = wb.create_sheet('Resumo', 0)
-rs.sheet_view.showGridLines = False
-rs.sheet_properties.tabColor = NAVY
-rs.column_dimensions['A'].width = 3
-rs.column_dimensions['B'].width = 26
-for L in 'CDEFGHI':
-    rs.column_dimensions[L].width = 16
-rs.column_dimensions['J'].width = 3
+# ---------- Aba Projetos detalhada ----------
+wp = wb["Projetos"] if "Projetos" in wb.sheetnames else None
+if wp:
+    wp.sheet_view.showGridLines = False
+    wp.sheet_properties.tabColor = BLUE
+    wp.freeze_panes = "A2"
+    wp.auto_filter.ref = f"A1:{get_column_letter(wp.max_column)}{wp.max_row}"
+    wp.column_dimensions["A"].width = 34
+    wp.column_dimensions["B"].width = 24
+    wp.column_dimensions["C"].width = 24
+    wp.column_dimensions["D"].width = 18
+    wp.column_dimensions["E"].width = 90
+    for c in wp[1]:
+        c.font = Font(name=F, size=10, bold=True, color="FFFFFF")
+        c.fill = hdr_fill
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c.border = Border(bottom=Side(style="medium", color=BLUE))
+    wp.row_dimensions[1].height = 34
+    for r in range(2, wp.max_row + 1):
+        fill = PatternFill("solid", fgColor=ZEBRA) if r % 2 == 1 else None
+        for c in range(1, wp.max_column + 1):
+            cell = wp.cell(r, c)
+            cell.font = Font(name=F, size=9.5, color="262626")
+            cell.border = box
+            if fill:
+                cell.fill = fill
+            cell.alignment = Alignment(horizontal="right" if c in (2, 3, 4) else "left", vertical="center", wrap_text=(c == 5))
+        for c in (2, 3, 4):
+            wp.cell(r, c).number_format = '#,##0.0;-#,##0.0;"–"'
+        wp.row_dimensions[r].height = 28
 
-rs.merge_cells('B2:I2')
-rs['B2'] = 'Alocação de Horas — Gerência TICs'
-rs['B2'].font = Font(name=F, size=20, bold=True, color=NAVY)
-rs['B2'].alignment = Alignment(vertical='center')
-rs.row_dimensions[2].height = 34
-
-rs.merge_cells('B3:I3')
-rs['B3'] = f'Referência: {REF}  ·  Planejado (planilha PCP) × Alocado (relatório do sistema)'
-rs['B3'].font = Font(name=F, size=10, color=GRAY)
-for col in range(2, 10):
-    rs.cell(4, col).border = Border(top=Side(style='medium', color=BLUE))
-rs.row_dimensions[4].height = 6
-
-D = lambda c: f"{SN}!${get_column_letter(c)}$2:${get_column_letter(c)}${last}"
-cards = [
-    ('B', 'C', 'COLABORADORES NA BASE', f'=COUNTA({D(c_nome)})', '#,##0', 'PCP + sistema'),
-    ('D', 'E', 'HORAS PLANEJADAS', f'=SUM({D(c_plan)})', '#,##0', 'total no PCP'),
-    ('F', 'G', 'HORAS ALOCADAS', f'=SUM({D(c_aloc)})', '#,##0', 'total no sistema'),
-    ('H', 'I', 'ADERÊNCIA AO PLANEJADO', f'=IFERROR(SUMIFS({D(c_aloc)},{D(c_plan)},">0")/SUM({D(c_plan)}),0)', '0.0%', 'só quem tem planejamento'),
-]
-for a, b, lab, fml, nf, cap in cards:
-    for rr in (6, 7, 8):
-        rs.merge_cells(f'{a}{rr}:{b}{rr}')
-    rs[f'{a}6'] = lab
-    rs[f'{a}7'] = fml
-    rs[f'{a}8'] = cap
-    rs[f'{a}6'].font = Font(name=F, size=8, bold=True, color=GRAY)
-    rs[f'{a}7'].font = Font(name=F, size=22, bold=True, color=NAVY)
-    rs[f'{a}7'].number_format = nf
-    rs[f'{a}8'].font = Font(name=F, size=8, color=GRAY)
-    for rr in (6, 7, 8):
-        for col in (a, b):
-            c = rs[f'{col}{rr}']
-            c.fill = PatternFill('solid', fgColor=CARD)
-            c.alignment = Alignment(horizontal='left', vertical='center', indent=1)
-    for col in (a, b):
-        rs[f'{col}6'].border = Border(top=Side(style='thick', color=BLUE))
-rs.row_dimensions[6].height = 20
-rs.row_dimensions[7].height = 36
-rs.row_dimensions[8].height = 18
-
-r0 = 11
-rs.cell(r0 - 1, 2, 'Situação dos colaboradores').font = Font(name=F, size=12, bold=True, color=NAVY)
-heads = ['Situação', 'Colaboradores', '% do total', 'Planejado (h)', 'Alocado (h)', '% Alocado']
-for i, h in enumerate(heads):
-    c = rs.cell(r0, 2 + i, h)
-    c.font = Font(name=F, size=10, bold=True, color='FFFFFF')
-    c.fill = hdr_fill
-    c.alignment = Alignment(horizontal='left' if i == 0 else 'center', vertical='center', indent=1 if i == 0 else 0, wrap_text=True)
-rs.row_dimensions[r0].height = 26
-
-order = [
-    'Sem alocação',
-    'Abaixo do planejado',
-    'Estável',
-    'Acima do planejado',
-    'Sem planejamento',
-    'Afastado',
-    'Desligado',
-]
-for i, s in enumerate(order):
-    r = r0 + 1 + i
-    rs.cell(r, 2, s)
-    rs.cell(r, 3, f'=COUNTIF({D(c_sit)},B{r})')
-    rs.cell(r, 4, f'=IFERROR(C{r}/C${r0 + len(order) + 1},0)')
-    rs.cell(r, 5, f'=SUMIF({D(c_sit)},B{r},{D(c_plan)})')
-    rs.cell(r, 6, f'=SUMIF({D(c_sit)},B{r},{D(c_aloc)})')
-    rs.cell(r, 7, f'=IFERROR(F{r}/E{r},"–")')
-
-    bg, fg = styles.get(s, ('E4E7EB', '4B5563'))
-    for col in range(2, 8):
-        c = rs.cell(r, col)
-        c.border = box
-        c.font = Font(name=F, size=10, color='262626')
-        c.alignment = Alignment(horizontal='left' if col == 2 else 'right', vertical='center', indent=1)
-    rs.cell(r, 2).fill = PatternFill('solid', fgColor=bg)
-    rs.cell(r, 2).font = Font(name=F, size=10, bold=True, color=fg)
-    rs.cell(r, 3).number_format = '#,##0'
-    rs.cell(r, 4).number_format = '0.0%'
-    rs.cell(r, 5).number_format = '#,##0.0;-#,##0.0;"–"'
-    rs.cell(r, 6).number_format = '#,##0.0;-#,##0.0;"–"'
-    rs.cell(r, 7).number_format = '0.0%'
-    rs.row_dimensions[r].height = 22
-
-rt = r0 + len(order) + 1
-rs.cell(rt, 2, 'Total')
-rs.cell(rt, 3, f'=SUM(C{r0 + 1}:C{rt - 1})')
-rs.cell(rt, 4, f'=SUM(D{r0 + 1}:D{rt - 1})')
-rs.cell(rt, 5, f'=SUM(E{r0 + 1}:E{rt - 1})')
-rs.cell(rt, 6, f'=SUM(F{r0 + 1}:F{rt - 1})')
-rs.cell(rt, 7, None)
-for col in range(2, 8):
-    c = rs.cell(rt, col)
-    c.fill = PatternFill('solid', fgColor=CARD)
-    c.font = Font(name=F, size=10, bold=True, color=NAVY)
-    c.border = Border(top=Side(style='medium', color=NAVY), bottom=thin)
-    c.alignment = Alignment(horizontal='left' if col == 2 else 'right', vertical='center', indent=1)
-rs.cell(rt, 3).number_format = '#,##0'
-rs.cell(rt, 4).number_format = '0.0%'
-rs.cell(rt, 5).number_format = '#,##0.0'
-rs.cell(rt, 6).number_format = '#,##0.0'
-rs.row_dimensions[rt].height = 24
-
-a0 = rt + 3
-rs.cell(a0 - 1, 2, 'Pontos de atenção').font = Font(name=F, size=12, bold=True, color=NAVY)
-items = [
-    ('Divergências PCP × sistema', f'=COUNTIF({D(c_nota)},"*Divergência*")'),
-    ('Não localizados no sistema', f'=COUNTIF({D(c_nota)},"*Não localizado*")'),
-    ('Alocaram horas sem planejamento', f'=COUNTIF({D(c_nota)},"*Alocou horas sem planejamento*")'),
-    ('Nome diferente entre PCP e sistema', f'=COUNTIF({D(c_nota)},"*Nome no sistema*")'),
-    ('Gerência não identificada', f'=COUNTIF({D(c_ger)},"Não identificada")'),
-]
-for i, (lab, fml) in enumerate(items):
-    r = a0 + i
-    rs.merge_cells(f'B{r}:D{r}')
-    rs.cell(r, 2, lab)
-    rs.cell(r, 5, fml)
-    for col in range(2, 6):
-        c = rs.cell(r, col)
-        c.border = box
-        c.font = Font(name=F, size=10, color='262626')
-        c.alignment = Alignment(horizontal='left' if col < 5 else 'center', vertical='center', indent=1 if col < 5 else 0)
-    rs.cell(r, 5).font = Font(name=F, size=11, bold=True, color=NAVY)
-    rs.cell(r, 5).number_format = '#,##0'
-    rs.row_dimensions[r].height = 22
-
-ch = BarChart()
-ch.type = 'bar'
-ch.style = 10
-ch.title = 'Colaboradores por situação'
-data = Reference(rs, min_col=3, min_row=r0, max_row=rt - 1)
-cats = Reference(rs, min_col=2, min_row=r0 + 1, max_row=rt - 1)
-ch.add_data(data, titles_from_data=True)
-ch.set_categories(cats)
-ch.legend = None
-ch.y_axis.delete = True
-ch.x_axis.scaling.orientation = 'maxMin'
-ch.dataLabels = DataLabelList()
-ch.dataLabels.showVal = True
-ch.dataLabels.showSerName = False
-ch.dataLabels.showCatName = False
-ch.dataLabels.showLegendKey = False
-ch.dataLabels.showPercent = False
-ch.series[0].graphicalProperties.solidFill = BLUE
-ch.gapWidth = 55
-ch.height = 7.2
-ch.width = 12.5
-rs.add_chart(ch, f'F{a0 - 1}')
-
-rs.cell(a0 + len(items) + 1, 2, f'Valores calculados por fórmula a partir da aba "{ws.title}"; atualizam se a base mudar.').font = Font(name=F, size=8, italic=True, color=GRAY)
-
-rs.page_setup.orientation = 'landscape'
-rs.page_setup.paperSize = rs.PAPERSIZE_A4
-rs.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
-rs.page_setup.fitToWidth = 1
-rs.page_setup.fitToHeight = 1
+# Remove toda aba legada de resumo, em qualquer variação de nome/capitalização.
+for sheet_name in list(wb.sheetnames):
+    if 'resumo' in norm(sheet_name):
+        wb.remove(wb[sheet_name])
 
 wb.active = 0
 for s in wb:
-    s.sheet_view.tabSelected = (s.title == 'Resumo')
+    s.sheet_view.tabSelected = s is wb.worksheets[0]
 
 wb.save(OUT)
 print('Arquivo gerado:', OUT)

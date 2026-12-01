@@ -4,10 +4,10 @@ import './alocacaoHoras.css'
 import {
   GERENCIA_ALVO, TAGS_MANUAIS, ST_LABEL, ST_CURTO, ST_COR, TD,
   fmtH, fmtDif, ymLabel, nomePlanilhaAlocacao, ymToPcp, dmy, dmyFull, colLetra, notaKey, sinal,
-  interpretarPcp, interpretarRelatorio, calcular, ordenar, mesesDisponiveis, semanasDoMes,
+  interpretarPcp, interpretarRelatorio, interpretarMetasProjetos, calcular, ordenar, mesesDisponiveis, semanasDoMes,
   capturar, stSnap, cobertura, distSnap, metaPct, analisarEvolucao, montarResumo, semanaCorrenteInfo,
 } from './calculo'
-import { lerPrimeiraAba, dataDoArquivo } from './leitorXlsx'
+import { lerTodasAbas, lerPrimeiraAba, dataDoArquivo } from './leitorXlsx'
 import * as arm from './armazenamento'
 
 // true  = só quem é admin da plataforma pode salvar notas e registrar posições
@@ -18,7 +18,7 @@ const FORMATTER_URL = import.meta.env.VITE_ALOCACAO_FORMATTER_URL || (IS_LOCALHO
 
 // Guarda as planilhas importadas enquanto a página não for recarregada
 // (assim, ao trocar de tela e voltar, não precisa importar de novo)
-const MEMORIA = { pcp: null, rel: null, fonte: { pcp: '', rel: '' }, dataRel: null }
+const MEMORIA = { pcp: null, rel: null, fonte: { pcp: '', rel: '' }, dataRel: null, metasProjetos: null }
 
 const hojeISO = () => new Date().toISOString().slice(0, 10)
 const Svg = ({ children, size = 13, sw = 2 }) => (
@@ -47,7 +47,7 @@ function Importador({ res, onFile }) {
     <>
       <label className="drop">
         <b>1. Planilha PCP (.xlsx)</b>
-        <span>Base de colaboradores e planejamento. A coluna "Planejado" do mês é localizada pelo cabeçalho.</span>
+        <span>Arquivo com a aba de colaboradores/planejado e, opcionalmente, uma aba adicional de metas por projeto.</span>
         <input type="file" accept=".xlsx" onChange={e => { const f = e.target.files[0]; if (f) onFile('pcp', f); e.target.value = '' }} />
         {res.pcp && <div className={'res' + (res.pcp.ok === false ? ' err' : '')}>{res.pcp.msg}</div>}
       </label>
@@ -247,9 +247,17 @@ export default function AlocacaoHoras({ isAdmin = false }) {
     await new Promise(r => setTimeout(r, 30))   // deixa a mensagem aparecer antes do trabalho pesado
     try {
       const t0 = performance.now()
-      const { linhas } = await lerPrimeiraAba(file)
+      const { linhas, abas } = tipo === 'pcp'
+        ? await lerTodasAbas(file)
+        : await lerPrimeiraAba(file)
       if (tipo === 'pcp') {
         const p = interpretarPcp(linhas)
+        for (const [nomeAba, matrizAba] of Object.entries(abas || {})) {
+          if (/meta/i.test(nomeAba) || /projet/i.test(nomeAba)) {
+            // A matriz da aba adicional é preservada na memória para o cruzamento por projeto.
+            MEMORIA.metasProjetos = matrizAba
+          }
+        }
         MEMORIA.pcp = p; MEMORIA.fonte = { ...MEMORIA.fonte, pcp: file.name }
         setPcp(p); setFonte(f => ({ ...f, pcp: file.name }))
         const n = p.rows.filter(r => r.gerencia === GERENCIA_ALVO).length
@@ -302,15 +310,17 @@ export default function AlocacaoHoras({ isAdmin = false }) {
 
   // ── exportar Excel ────────────────────────────────────────────────────────
   async function exportar() {
-    const cab = ['Gerência', 'Colaborador', 'Função', 'Planejado (h)', 'Alocado (h)', '% Alocado', 'Situação', ...wks.map(w => `${w.label} (${w.faixa})`), 'Nota']
+    const cab = ['Gerência', 'Colaborador', 'Função', 'Projeto', 'Planejado (h)', 'Alocado (h)', '% Alocado', 'Situação', ...wks.map(w => `${w.label} (${w.faixa})`), 'Nota']
     const idxSituacao = cab.indexOf('Situação')
     const idxNota = cab.length - 1
     const dados = visiveis.map(l => {
       const nota = (l.nota && (l.nota.tag || l.nota.texto)) ? `${l.nota.tag ? `[${l.nota.tag}] ` : ''}${l.nota.texto || ''}` : (l.alertas && l.alertas.length ? l.alertas.map(a => a[1]).join(' | ') : '')
+      const projetos = l.agg ? Object.entries(l.agg.projetos).sort((a, b) => b[1] - a[1]).map(([p]) => p).filter(p => p && p !== '—') : []
       return [
         l.gerencia,
         l.nome,
         l.funcao,
+        projetos.join(' | ') || '—',
         l.planejado,
         l.alocado,
         l.pct == null ? null : +(l.pct / 100).toFixed(4),
@@ -319,6 +329,61 @@ export default function AlocacaoHoras({ isAdmin = false }) {
         nota,
       ]
     })
+
+    const metasInfo = interpretarMetasProjetos(MEMORIA.metasProjetos, ymAtivo)
+    const metasMes = metasInfo.porYm.get(ymAtivo) || new Map()
+
+    const projectMap = new Map()
+    for (const [projeto, meta] of metasMes) {
+      projectMap.set(projeto, { alocado: 0, meta: meta || 0, pessoas: new Set(), observacoes: metasInfo.observacoes.get(projeto) || '' })
+    }
+
+    for (const l of todas) {
+      if (l.gerencia !== GERENCIA_ALVO || !l.agg) continue
+      for (const [projeto, horas] of Object.entries(l.agg.projetos)) {
+        if (!projeto || projeto === '—') continue
+        const item = projectMap.get(projeto) || { alocado: 0, meta: metasMes.get(projeto) || 0, pessoas: new Set(), observacoes: metasInfo.observacoes.get(projeto) || '' }
+        item.alocado += horas
+        item.pessoas.add(l.nome)
+        projectMap.set(projeto, item)
+      }
+    }
+
+    const frevoPorProjeto = new Map()
+    for (const [k, agg] of (rel.meses.get(ymAtivo) || new Map())) {
+      const u = rel.users.get(k)
+      if (!u) continue
+      for (const [projeto, horas] of Object.entries(agg.projetos)) {
+        if (!projeto || projeto === '—') continue
+        if (!frevoPorProjeto.has(projeto)) frevoPorProjeto.set(projeto, [])
+        frevoPorProjeto.get(projeto).push({ nome: u.nome, horas })
+      }
+    }
+
+    const projetosCab = ['Projeto', 'Meta (h) - ISI TICs', 'Alocado (h) - ISI TICs', 'Diferença (h)', 'Observações']
+    const projetosDados = [...projectMap.entries()].sort((a, b) => a[0].localeCompare(b[0], 'pt-BR')).map(([projeto, item]) => {
+      const colaboradoresIpcp = new Set(item.pessoas)
+      const externos = (frevoPorProjeto.get(projeto) || []).filter(p => !colaboradoresIpcp.has(p.nome)).filter(p => p.horas > 0)
+      const obsPartes = []
+      if (item.observacoes) obsPartes.push(item.observacoes)
+      if (externos.length) obsPartes.push(`Excluídas ${externos.reduce((a, p) => a + p.horas, 0).toFixed(1)} h de pessoas fora da base ISI TICs: ${externos.map(p => `${p.nome} (${p.horas.toFixed(1)} h)`).join('; ')}`)
+      if (!obsPartes.length) obsPartes.push('Somente colaboradores ISI TICs considerados')
+      const obs = obsPartes.join(' | ')
+      const diferenca = item.alocado - item.meta
+      return [projeto, +(item.meta.toFixed(2)), +(item.alocado.toFixed(2)), +(diferenca.toFixed(2)), obs]
+    })
+
+    for (const [projeto, lancamentos] of frevoPorProjeto) {
+      if (projectMap.has(projeto)) continue
+      const externos = lancamentos.filter(p => p.horas > 0)
+      projetosDados.push([
+        projeto,
+        null,
+        0,
+        null,
+        externos.length ? `Nenhum colaborador ISI TICs alocado. FREVO: ${externos.map(p => `${p.nome} (${p.horas.toFixed(1)} h)`).join('; ')}` : 'Nenhum colaborador ISI TICs alocado.',
+      ])
+    }
 
     const wb = XLSX.utils.book_new()
     const ws = XLSX.utils.aoa_to_sheet([cab, ...dados])
@@ -344,7 +409,7 @@ export default function AlocacaoHoras({ isAdmin = false }) {
         }
 
         const isAlt = r % 2 === 0
-        const numCol = c === 3 || c === 4 || c === 5 || (c > idxSituacao && c < idxNota)
+        const numCol = c === 4 || c === 5 || c === 6 || (c > idxSituacao && c < idxNota)
         ws[ref].s = {
           font: { color: { rgb: 'FF262626' }, sz: 9.5, bold: c === 1 || c === 2 ? true : false },
           fill: { fgColor: { rgb: isAlt ? 'FFF4F6FA' : 'FFFFFFFF' } },
@@ -363,6 +428,13 @@ export default function AlocacaoHoras({ isAdmin = false }) {
     }
 
     XLSX.utils.book_append_sheet(wb, ws, sheetName)
+
+    const wsProjetos = XLSX.utils.aoa_to_sheet([projetosCab, ...projetosDados])
+    wsProjetos['!cols'] = [{ wch: 34 }, { wch: 24 }, { wch: 24 }, { wch: 18 }, { wch: 90 }]
+    wsProjetos['!freeze'] = 'A2'
+    wsProjetos['!autofilter'] = { ref: `A1:E${projetosDados.length + 1}` }
+    XLSX.utils.book_append_sheet(wb, wsProjetos, 'Projetos')
+
     const rawBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' })
     const rawBlob = new Blob([rawBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
 
@@ -382,8 +454,8 @@ export default function AlocacaoHoras({ isAdmin = false }) {
       const formattedBlob = await response.blob()
       const formattedBuffer = await formattedBlob.arrayBuffer()
       const wbFormatado = XLSX.read(formattedBuffer, { type: 'array' })
-      if (!wbFormatado.SheetNames.includes('Resumo')) {
-        throw new Error('O formatter respondeu, mas sem a aba Resumo esperada pelo modelo.')
+      if (!wbFormatado.SheetNames.includes(sheetName)) {
+        throw new Error('O formatter respondeu, mas sem a aba principal esperada pelo modelo.')
       }
 
       const downloadUrl = URL.createObjectURL(new Blob([formattedBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
@@ -504,7 +576,7 @@ export default function AlocacaoHoras({ isAdmin = false }) {
   if (cnt('semplan')) extra.push(`${cnt('semplan')} sem planejamento`)
   if (cnt('desl')) extra.push(`${cnt('desl')} desligados`)
   if (cnt('afast')) extra.push(`${cnt('afast')} afastados/férias`)
-  const nColspan = 9 + (semanas ? wks.length : 0)
+  const nColspan = 10 + (semanas ? wks.length : 0)
 
   return (
     <div className="aloc">
@@ -592,6 +664,7 @@ export default function AlocacaoHoras({ isAdmin = false }) {
                   <th>Gerência</th>
                   {th('nome', 'Colaborador')}
                   {th('funcao', 'Função')}
+                  {th('proj', 'Projeto')}
                   {th('plan', 'Planejado', 'num')}
                   {th('aloc', 'Alocado', 'num')}
                   {semanas && wks.map(w => <th key={w.key} className="num" title={w.faixa}>{w.label}</th>)}
@@ -621,6 +694,10 @@ export default function AlocacaoHoras({ isAdmin = false }) {
                         <div>{l.nome}{l.mat ? <span className="mat">{l.mat}</span> : null}</div>
                       </td>
                       <td className="func">{l.funcao || '—'}</td>
+                      <td className="func">{(() => {
+                        const projetos = l.agg ? Object.entries(l.agg.projetos).sort((a, b) => b[1] - a[1]).map(([p]) => p).filter(p => p && p !== '—') : []
+                        return projetos.length ? projetos.join(' | ') : '—'
+                      })()}</td>
                       <td className="num">{fmtH(l.planejado)}</td>
                       <td className="num" style={{ color: 'var(--text)', fontWeight: 500 }}>{fmtH(l.alocado)}</td>
                       {semanas && l.semanasH.map((h, i) => <td key={i} className="num wk">{h ? fmtH(h) : <span className="dim">·</span>}</td>)}
@@ -653,12 +730,12 @@ export default function AlocacaoHoras({ isAdmin = false }) {
             <ol>
               <li><b>Equipe:</b> colaboradores da planilha PCP com <code>GERÊNCIA = TICs</code> (linhas "A CONTRATAR/TBD" são ignoradas).</li>
               <li><b>Planejado:</b> no PCP, a coluna <code>Planejado</code> do bloco do mês escolhido é localizada pelo cabeçalho (ex.: <code>NOV/26</code> → coluna <code>X</code>). Muda sozinha ao trocar o mês.</li>
-              <li><b>Alocado:</b> 1ª aba do relatório do sistema (<code>Alocacoes</code>), somando <code>Horas</code> das linhas cujo <code>Ano/Mês</code> = mês de referência. Colaboradores de outras áreas são ignorados.</li>
+              <li><b>Alocado:</b> 1ª aba do relatório do FREVO (<code>Alocacoes</code>), somando <code>Horas</code> das linhas cujo <code>Ano/Mês</code> = mês de referência. Pessoas de outras unidades são mantidas na visão detalhada do FREVO, mas excluídas da análise principal de colaboradores ISI TICs.</li>
               <li><b>Vínculo entre as planilhas:</b> pelo nome (sem acento/caixa). Se o nome estiver abreviado ou com pequena divergência de grafia no sistema, vincula por aproximação (somente quando houver um único candidato) e registra um alerta.</li>
               <li><b>Faixa esperada da semana:</b> para cada mês, os dias úteis são distribuídos por semana (S1, S2...). Em cada data, o sistema calcula o intervalo esperado acumulado até o fim da semana corrente.</li>
               <li><b>Situação:</b> <i>Sem alocação</i> (0 h com planejamento) · <i>Abaixo</i> (abaixo do início da faixa semanal) · <i>Estável</i> (dentro da faixa semanal) · <i>Acima</i> (acima do teto da faixa da semana) · <i>Sem planejamento</i> (PCP vazio/0 no mês).</li>
               <li><b>Fora dos indicadores:</b> desligados (status do PCP) e afastados/férias/licença (marcados manualmente na nota) — continuam listados, mas não entram nos totais.</li>
-              <li><b>Alertas automáticos:</b> desligado, divergência PCP × sistema, não localizado no relatório, sem planejamento, alocação sem planejamento, nome por aproximação.</li>
+              <li><b>Alertas automáticos:</b> desligado, divergência PCP × FREVO, não localizado no FREVO, sem planejamento, alocação sem planejamento, nome por aproximação.</li>
             </ol>
           </details>
         </>

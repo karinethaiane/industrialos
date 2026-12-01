@@ -351,7 +351,7 @@ function montarLinha(o, { ym, notas, lb }) {
     const d = o.u.detalhe ? o.u.detalhe : 'Inativo'
     alertas.push([o.pcpStatus === 'ATIVO' ? 'warn' : 'mute', o.pcpStatus === 'ATIVO' ? `Divergência: ativo no PCP, "${d}" no sistema` : `Sistema: ${d}`])
   }
-  if (o.noRel) alertas.push(['warn', 'Não localizado no relatório do sistema'])
+  if (o.noRel) alertas.push(['warn', 'Não localizado no FREVO'])
   if (!o.fora && (o.planejado == null || o.planejado === 0)) alertas.push(['info', `Sem planejamento no PCP (${lb})`])
   if (!o.fora && (o.planejado == null || o.planejado === 0) && o.alocado > 0) alertas.push(['warn', 'Alocou horas sem planejamento'])
   if (o.aprox && o.u) alertas.push(['info', `Nome no sistema: ${o.u.nome}`])
@@ -390,7 +390,7 @@ function montarLinha(o, { ym, notas, lb }) {
 
 export function ordenar(linhas, { col, dir }) {
   const cmpS = (a, b) => a.localeCompare(b, 'pt-BR')
-  const val = { sev: l => SEV[l.status], nome: l => l.nome, funcao: l => l.funcao, plan: l => l.planejado ?? -1, aloc: l => l.alocado, dif: l => l.dif ?? 0, pct: l => l.pct ?? -1, st: l => SEV[l.status] }[col]
+  const val = { sev: l => SEV[l.status], nome: l => l.nome, funcao: l => l.funcao, proj: l => (l.agg ? Object.keys(l.agg.projetos).join(' | ') : ''), plan: l => l.planejado ?? -1, aloc: l => l.alocado, dif: l => l.dif ?? 0, pct: l => l.pct ?? -1, st: l => SEV[l.status] }[col]
   return [...linhas].sort((a, b) => { const x = val(a), y = val(b); const r = typeof x === 'string' ? cmpS(x, y) : x - y; return (r || cmpS(a.nome, b.nome)) * dir })
 }
 
@@ -504,4 +504,60 @@ export function montarResumo(ym, A) {
     ...(c('stall') ? [`• Ritmo estável (${c('stall')}): ${nomes(pes.filter(p => p.t === 'stall'))}.`] : []),
     ...(c('zero') ? [`• Sem alocação (${c('zero')}): ${nomes(pes.filter(p => p.t === 'zero'))}.`] : []),
   ].join('\n')
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  METAS POR PROJETO
+// ═══════════════════════════════════════════════════════════════════════════
+export function interpretarMetasProjetos(linhas, ymAtivo = null) {
+  if (!linhas) return { porYm: new Map(), observacoes: new Map() }
+  const porYm = new Map(), observacoes = new Map()
+  const lbl = v => String(v ?? '').trim()
+  const month = s => {
+    const m = lbl(s).toUpperCase().match(/^([A-Z]{3})\/(\d{2})$/)
+    return m ? `${2000 + +m[2]}-${pad2(MES_ABREV.indexOf(m[1]) + 1)}` : null
+  }
+
+  let h = -1
+  for (let r = 1; r < Math.min(linhas.length, 30); r++) {
+    const row = linhas[r] || []
+    if (row.some(v => /^(PROJETO|PROJETOS?|NOME DO PROJETO)$/i.test(lbl(v)))) { h = r; break }
+  }
+  if (h < 0) return { porYm, observacoes }
+  const cab = linhas[h] || []
+  const cProjeto = cab.findIndex(v => /^(PROJETO|PROJETOS?|NOME DO PROJETO)$/i.test(lbl(v)))
+  if (cProjeto < 1) return { porYm, observacoes }
+
+  const monthCols = []
+  cab.forEach((v, c) => { const ym = month(v); if (ym) monthCols.push({ ym, c }) })
+  const cMeta = cab.findIndex(v => /^(META|METAS|META \(H\)|PLANEJADO|PLANEJADO \(H\)|PLANEJADO \(H\) -? ?ISI TICs)$/i.test(lbl(v)))
+  const cMes = cab.findIndex(v => /^(M[EÊ]S|COMPETENCIA|COMPETÊNCIA)$/i.test(lbl(v)))
+  const cObs = cab.findIndex(v => /OBSERVA|NOTA/i.test(lbl(v)))
+
+  for (let r = h + 1; r < linhas.length; r++) {
+    const L = linhas[r]; if (!L) continue
+    const projeto = lbl(L[cProjeto])
+    if (!projeto) continue
+
+    if (monthCols.length) {
+      for (const { ym, c } of monthCols) {
+        const n = parseNumero(L[c])
+        if (n == null) continue
+        if (!porYm.has(ym)) porYm.set(ym, new Map())
+        porYm.get(ym).set(projeto, n)
+      }
+    } else {
+      const ym = cMes >= 1 ? month(L[cMes]) : ymAtivo
+      const n = cMeta >= 1 ? parseNumero(L[cMeta]) : null
+      if (!ym || n == null) continue
+      if (!porYm.has(ym)) porYm.set(ym, new Map())
+      porYm.get(ym).set(projeto, n)
+    }
+
+    if (cObs >= 1) {
+      const obs = lbl(L[cObs])
+      if (obs) observacoes.set(projeto, obs)
+    }
+  }
+  return { porYm, observacoes }
 }
