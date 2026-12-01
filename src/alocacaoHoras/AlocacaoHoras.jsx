@@ -310,10 +310,11 @@ export default function AlocacaoHoras({ isAdmin = false }) {
 
   // ── exportar Excel ────────────────────────────────────────────────────────
   async function exportar() {
-    const cab = ['Gerência', 'Colaborador', 'Função', 'Projeto', 'Planejado (h)', 'Alocado (h)', '% Alocado', 'Situação', ...wks.map(w => `${w.label} (${w.faixa})`), 'Nota']
-    const idxSituacao = cab.indexOf('Situação')
-    const idxNota = cab.length - 1
-    const dados = visiveis.map(l => {
+    try {
+      const cab = ['Gerência', 'Colaborador', 'Função', 'Projeto', 'Planejado (h)', 'Alocado (h)', '% Alocado', 'Situação', ...wks.map(w => `${w.label} (${w.faixa})`), 'Nota']
+      const idxSituacao = cab.indexOf('Situação')
+      const idxNota = cab.length - 1
+      const dados = visiveis.map(l => {
       const nota = (l.nota && (l.nota.tag || l.nota.texto)) ? `${l.nota.tag ? `[${l.nota.tag}] ` : ''}${l.nota.texto || ''}` : (l.alertas && l.alertas.length ? l.alertas.map(a => a[1]).join(' | ') : '')
       const projetos = l.agg ? Object.entries(l.agg.projetos).sort((a, b) => b[1] - a[1]).map(([p]) => p).filter(p => p && p !== '—') : []
       return [
@@ -328,7 +329,7 @@ export default function AlocacaoHoras({ isAdmin = false }) {
         ...l.semanasH.map(h => +h.toFixed(2)),
         nota,
       ]
-    })
+      })
 
     const normNome = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim()
     const nomesTicsPcp = new Set((pcp?.rows || []).filter(p => /^TIC/i.test(p.gerencia)).map(p => normNome(p.nome)))
@@ -447,63 +448,69 @@ export default function AlocacaoHoras({ isAdmin = false }) {
 
     XLSX.utils.book_append_sheet(wb, ws, sheetName)
 
-    const wsProjetos = XLSX.utils.aoa_to_sheet([projetosCab, ...projetosDados])
+      const projetosCab = ['Projeto', 'Meta (h) ISI TICs', 'Alocado em projeto (h) ISI TICs', 'Diferença (h)', 'Outras atividades (h) ISI TICs', 'Observações']
+      const wsProjetos = XLSX.utils.aoa_to_sheet([projetosCab, ...projetosDados])
     wsProjetos['!cols'] = [{ wch: 34 }, { wch: 24 }, { wch: 28 }, { wch: 18 }, { wch: 30 }, { wch: 100 }]
     wsProjetos['!freeze'] = 'A2'
     wsProjetos['!autofilter'] = { ref: `A1:F${projetosDados.length + 1}` }
     XLSX.utils.book_append_sheet(wb, wsProjetos, 'Projetos')
 
-    const rawBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' })
-    const rawBlob = new Blob([rawBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+      const rawBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' })
+      const rawBlob = new Blob([rawBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
 
-    const formData = new FormData()
-    formData.append('arquivo', rawBlob, nomeArquivo)
+      const formData = new FormData()
+      formData.append('arquivo', rawBlob, nomeArquivo)
 
-    try {
-      const response = await fetch(FORMATTER_URL, {
+      try {
+        const response = await fetch(FORMATTER_URL, {
         method: 'POST',
         body: formData,
-      })
+        })
 
-      if (!response.ok) {
-        throw new Error('Formato do relatório não respondeu corretamente.')
-      }
+        if (!response.ok) {
+          throw new Error('Formato do relatório não respondeu corretamente.')
+        }
 
-      const formattedBlob = await response.blob()
-      const formattedBuffer = await formattedBlob.arrayBuffer()
-      const wbFormatado = XLSX.read(formattedBuffer, { type: 'array' })
-      if (!wbFormatado.SheetNames.includes(sheetName)) {
-        throw new Error('O formatter respondeu, mas sem a aba principal esperada pelo modelo.')
-      }
+        const formattedBlob = await response.blob()
+        const formattedBuffer = await formattedBlob.arrayBuffer()
+        const wbFormatado = XLSX.read(formattedBuffer, { type: 'array' })
+        if (!wbFormatado.SheetNames.includes(sheetName)) {
+          throw new Error('O formatter respondeu, mas sem a aba principal esperada pelo modelo.')
+        }
 
-      const downloadUrl = URL.createObjectURL(new Blob([formattedBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
-      const anchor = document.createElement('a')
-      anchor.href = downloadUrl
-      anchor.download = nomeArquivo.replace(/\.xlsx$/, '_formatado.xlsx')
-      document.body.appendChild(anchor)
-      anchor.click()
-      anchor.remove()
-      URL.revokeObjectURL(downloadUrl)
-      toast('Relatório formatado enviado ao usuário.')
-      return
-    } catch (err) {
-      console.error(err)
-      if (!IS_LOCALHOST) {
-        const fallbackUrl = URL.createObjectURL(rawBlob)
+        const downloadUrl = URL.createObjectURL(new Blob([formattedBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
         const anchor = document.createElement('a')
-        anchor.href = fallbackUrl
-        anchor.download = nomeArquivo.replace(/\.xlsx$/, '_base.xlsx')
+        anchor.href = downloadUrl
+        anchor.download = nomeArquivo.replace(/\.xlsx$/, '_formatado.xlsx')
         document.body.appendChild(anchor)
         anchor.click()
         anchor.remove()
-        URL.revokeObjectURL(fallbackUrl)
-        toast('Formatter indisponível neste ambiente. Relatório base exportado.')
-        alert('O serviço de formatação oficial não respondeu neste ambiente. O relatório base foi exportado para não interromper sua operação.')
+        URL.revokeObjectURL(downloadUrl)
+        toast('Relatório formatado enviado ao usuário.')
         return
-      }
+      } catch (err) {
+        console.error(err)
+        if (!IS_LOCALHOST) {
+          const fallbackUrl = URL.createObjectURL(rawBlob)
+          const anchor = document.createElement('a')
+          anchor.href = fallbackUrl
+          anchor.download = nomeArquivo.replace(/\.xlsx$/, '_base.xlsx')
+          document.body.appendChild(anchor)
+          anchor.click()
+          anchor.remove()
+          URL.revokeObjectURL(fallbackUrl)
+          toast('Formatter indisponível neste ambiente. Relatório base exportado.')
+          alert('O serviço de formatação oficial não respondeu neste ambiente. O relatório base foi exportado para não interromper sua operação.')
+          return
+        }
 
-      toast('Falha na formatação. Inicie o formatador com: npm run api:formatar-relatorio')
-      alert('Não foi possível gerar o relatório no layout oficial. Ative o formatador local (npm run api:formatar-relatorio) e exporte novamente.')
+        toast('Falha na formatação. Inicie o formatador com: npm run api:formatar-relatorio')
+        alert('Não foi possível gerar o relatório no layout oficial. Ative o formatador local (npm run api:formatar-relatorio) e exporte novamente.')
+      }
+    } catch (err) {
+      console.error(err)
+      toast('Falha ao preparar o Excel para exportação.')
+      alert('Ocorreu um erro ao preparar o arquivo Excel. Abra o console para detalhes e tente novamente.')
     }
   }
 
