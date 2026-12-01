@@ -101,10 +101,15 @@ function addLinhaRel(M, o) {
   const ym = `${o.ano}-${pad2(o.mes)}`
   if (!M.meses.has(ym)) M.meses.set(ym, new Map())
   const mm = M.meses.get(ym)
-  let a = mm.get(k); if (!a) { a = { horas: 0, dias: new Set(), semanas: {}, projetos: {}, tipos: {} }; mm.set(k, a) }
+  let a = mm.get(k); if (!a) { a = { horas: 0, dias: new Set(), semanas: {}, projetos: {}, atividades: {}, tipos: {} }; mm.set(k, a) }
   a.horas += o.horas; a.dias.add(o.dia)
   const sw = segundaDe(o.ano, o.mes, o.dia); a.semanas[sw] = (a.semanas[sw] || 0) + o.horas
-  a.projetos[o.projeto] = (a.projetos[o.projeto] || 0) + o.horas
+  if (o.tipo === 'projeto' && o.projeto && o.projeto !== '-' && o.projeto !== '—') {
+    a.projetos[o.projeto] = (a.projetos[o.projeto] || 0) + o.horas
+  } else {
+    const atividade = o.tipo && o.tipo !== '-' ? o.tipo : (o.projeto && o.projeto !== '-' ? o.projeto : 'Outras atividades')
+    a.atividades[atividade] = (a.atividades[atividade] || 0) + o.horas
+  }
   a.tipos[o.tipo] = (a.tipos[o.tipo] || 0) + o.horas
   M.total++
 }
@@ -130,7 +135,7 @@ export function interpretarRelatorio(linhas) {
       usuario: String(g(L, 'Usuario')), email: String(g(L, 'Email')), cargo: String(g(L, 'Cargo')),
       vertical: String(g(L, 'Vertical')), situacao: String(g(L, 'Situacao')), detalhe: String(g(L, 'Detalhe Situacao')),
       ano, mes, dia, horas: parseNumero(g(L, 'Horas')) ?? 0,
-      projeto: String(g(L, 'Label Tipo') || g(L, 'Projeto') || '—'), tipo: String(g(L, 'Tipo Timesheet') || '—'),
+      projeto: String(g(L, 'Tipo Timesheet') === 'projeto' ? (g(L, 'Label Tipo') || g(L, 'Projeto') || '—') : '—'), tipo: String(g(L, 'Tipo Timesheet') || '—'),
     })
   }
   return M
@@ -509,55 +514,87 @@ export function montarResumo(ym, A) {
 // ═══════════════════════════════════════════════════════════════════════════
 //  METAS POR PROJETO
 // ═══════════════════════════════════════════════════════════════════════════
-export function interpretarMetasProjetos(linhas, ymAtivo = null) {
-  if (!linhas) return { porYm: new Map(), observacoes: new Map() }
+export function interpretarMetasProjetos(linhasOuAbas, ymAtivo = null) {
+  if (!linhasOuAbas) return { porYm: new Map(), observacoes: new Map() }
   const porYm = new Map(), observacoes = new Map()
   const lbl = v => String(v ?? '').trim()
   const month = s => {
-    const m = lbl(s).toUpperCase().match(/^([A-Z]{3})\/(\d{2})$/)
-    return m ? `${2000 + +m[2]}-${pad2(MES_ABREV.indexOf(m[1]) + 1)}` : null
+    const txt = lbl(s).toUpperCase()
+    let m = txt.match(/^([A-Z]{3})\/(\d{2})$/)
+    if (m) return `${2000 + +m[2]}-${pad2(MES_ABREV.indexOf(m[1]) + 1)}`
+    if (s instanceof Date) return `${s.getFullYear()}-${pad2(s.getMonth() + 1)}`
+    m = txt.match(/^(\d{4})[-/](\d{1,2})$/)
+    if (m) return `${m[1]}-${pad2(+m[2])}`
+    return null
+  }
+  const add = (ym, projeto, meta, obs = '') => {
+    projeto = lbl(projeto)
+    if (!ym || !projeto || projeto === '—' || projeto === '-') return
+    if (!porYm.has(ym)) porYm.set(ym, new Map())
+    const atual = porYm.get(ym).get(projeto) || 0
+    porYm.get(ym).set(projeto, atual + (parseNumero(meta) || 0))
+    if (obs) observacoes.set(projeto, obs)
   }
 
-  let h = -1
-  for (let r = 1; r < Math.min(linhas.length, 30); r++) {
-    const row = linhas[r] || []
-    if (row.some(v => /^(PROJETO|PROJETOS?|NOME DO PROJETO)$/i.test(lbl(v)))) { h = r; break }
-  }
-  if (h < 0) return { porYm, observacoes }
-  const cab = linhas[h] || []
-  const cProjeto = cab.findIndex(v => /^(PROJETO|PROJETOS?|NOME DO PROJETO)$/i.test(lbl(v)))
-  if (cProjeto < 1) return { porYm, observacoes }
+  const processarMatriz = (matriz, nomeAba) => {
+    if (!matriz) return
 
-  const monthCols = []
-  cab.forEach((v, c) => { const ym = month(v); if (ym) monthCols.push({ ym, c }) })
-  const cMeta = cab.findIndex(v => /^(META|METAS|META \(H\)|PLANEJADO|PLANEJADO \(H\)|PLANEJADO \(H\) -? ?ISI TICs)$/i.test(lbl(v)))
-  const cMes = cab.findIndex(v => /^(M[EÊ]S|COMPETENCIA|COMPETÊNCIA)$/i.test(lbl(v)))
-  const cObs = cab.findIndex(v => /OBSERVA|NOTA/i.test(lbl(v)))
-
-  for (let r = h + 1; r < linhas.length; r++) {
-    const L = linhas[r]; if (!L) continue
-    const projeto = lbl(L[cProjeto])
-    if (!projeto) continue
-
-    if (monthCols.length) {
-      for (const { ym, c } of monthCols) {
-        const n = parseNumero(L[c])
-        if (n == null) continue
-        if (!porYm.has(ym)) porYm.set(ym, new Map())
-        porYm.get(ym).set(projeto, n)
+    // Abas I.* do PCP completo: projeto, gerência, colaborador e Planejado HH por mês.
+    if (/^I\./i.test(nomeAba || '')) {
+      const projetoAba = lbl(matriz[3]?.[2]) || lbl(matriz[3]?.[1]) || ''
+      const cabData = matriz[24] || matriz[23] || []
+      const cabTipo = matriz[25] || matriz[24] || []
+      for (let c = 1; c < cabTipo.length; c++) {
+        if (!/^PLANEJADO\s*HH/i.test(lbl(cabTipo[c]))) continue
+        let ym = month(cabData[c])
+        if (!ym) {
+          let c2 = c
+          while (c2 >= 1 && !month(cabData[c2])) c2--
+          ym = month(cabData[c2])
+        }
+        for (let r = 26; r < matriz.length; r++) {
+          const L = matriz[r]; if (!L) continue
+          const projeto = lbl(L[1]) || projetoAba
+          const gerencia = lbl(L[4])
+          if (!/^TIC/i.test(gerencia)) continue
+          const meta = parseNumero(L[c])
+          if (meta != null) add(ym, projeto, meta)
+        }
       }
-    } else {
-      const ym = cMes >= 1 ? month(L[cMes]) : ymAtivo
-      const n = cMeta >= 1 ? parseNumero(L[cMeta]) : null
-      if (!ym || n == null) continue
-      if (!porYm.has(ym)) porYm.set(ym, new Map())
-      porYm.get(ym).set(projeto, n)
     }
 
-    if (cObs >= 1) {
-      const obs = lbl(L[cObs])
-      if (obs) observacoes.set(projeto, obs)
+    // Aba tabular simples ou mensal.
+    let h = -1
+    for (let r = 1; r < Math.min(matriz.length, 40); r++) {
+      const row = matriz[r] || []
+      if (row.some(v => /^(PROJETO|PROJETOS?|NOME DO PROJETO)$/i.test(lbl(v)))) { h = r; break }
+    }
+    if (h < 0) return
+    const cab = matriz[h] || []
+    const cProjeto = cab.findIndex(v => /^(PROJETO|PROJETOS?|NOME DO PROJETO)$/i.test(lbl(v)))
+    const cGer = cab.findIndex(v => /^GER[NÊ]CIA$/i.test(lbl(v)))
+    const cMeta = cab.findIndex(v => /^(META|METAS|META \(H\)|PLANEJADO|PLANEJADO \(H\)|PLANEJADO HH)$/i.test(lbl(v)))
+    const cMes = cab.findIndex(v => /^(M[EÊ]S|COMPETENCIA|COMPETÊNCIA)$/i.test(lbl(v)))
+    const cObs = cab.findIndex(v => /OBSERVA|NOTA/i.test(lbl(v)))
+    if (cProjeto < 1) return
+
+    const monthCols = []
+    cab.forEach((v, c) => { const ym = month(v); if (ym) monthCols.push({ ym, c }) })
+    for (let r = h + 1; r < matriz.length; r++) {
+      const L = matriz[r]; if (!L) continue
+      const projeto = lbl(L[cProjeto])
+      if (!projeto) continue
+      if (cGer >= 1 && !/^TIC/i.test(lbl(L[cGer]))) continue
+      if (monthCols.length) monthCols.forEach(({ ym, c }) => add(ym, projeto, L[c]))
+      else {
+        const ym = cMes >= 1 ? month(L[cMes]) : ymAtivo
+        if (cMeta >= 1) add(ym, projeto, L[cMeta], cObs >= 1 ? L[cObs] : '')
+      }
     }
   }
+
+  if (Array.isArray(linhasOuAbas)) processarMatriz(linhasOuAbas, '')
+  else Object.entries(linhasOuAbas).forEach(([nome, matriz]) => processarMatriz(matriz, nome))
+
   return { porYm, observacoes }
 }

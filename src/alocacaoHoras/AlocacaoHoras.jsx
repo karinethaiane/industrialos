@@ -253,11 +253,11 @@ export default function AlocacaoHoras({ isAdmin = false }) {
       if (tipo === 'pcp') {
         const p = interpretarPcp(linhas)
         for (const [nomeAba, matrizAba] of Object.entries(abas || {})) {
-          if (/meta/i.test(nomeAba) || /projet/i.test(nomeAba)) {
-            // A matriz da aba adicional é preservada na memória para o cruzamento por projeto.
-            MEMORIA.metasProjetos = matrizAba
+          if (/meta/i.test(nomeAba) || /projet/i.test(nomeAba) || /^I\./i.test(nomeAba)) {
+            // Todas as abas relevantes ficam disponíveis para o cruzamento de metas.
           }
         }
+        MEMORIA.metasProjetos = abas || null
         MEMORIA.pcp = p; MEMORIA.fonte = { ...MEMORIA.fonte, pcp: file.name }
         setPcp(p); setFonte(f => ({ ...f, pcp: file.name }))
         const n = p.rows.filter(r => r.gerencia === GERENCIA_ALVO).length
@@ -330,6 +330,9 @@ export default function AlocacaoHoras({ isAdmin = false }) {
       ]
     })
 
+    const normNome = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim()
+    const nomesTicsPcp = new Set((pcp?.rows || []).filter(p => /^TIC/i.test(p.gerencia)).map(p => normNome(p.nome)))
+
     const metasInfo = interpretarMetasProjetos(MEMORIA.metasProjetos, ymAtivo)
     const metasMes = metasInfo.porYm.get(ymAtivo) || new Map()
 
@@ -360,17 +363,31 @@ export default function AlocacaoHoras({ isAdmin = false }) {
       }
     }
 
-    const projetosCab = ['Projeto', 'Meta (h) - ISI TICs', 'Alocado (h) - ISI TICs', 'Diferença (h)', 'Observações']
+    const outrasAtividadesTics = new Map()
+    for (const [k, agg] of (rel.meses.get(ymAtivo) || new Map())) {
+      const u = rel.users.get(k)
+      const interno = u && nomesTicsPcp.has(normNome(u.nome))
+      if (!interno || !agg.atividades) continue
+      for (const [atividade, horas] of Object.entries(agg.atividades)) {
+        outrasAtividadesTics.set(atividade, (outrasAtividadesTics.get(atividade) || 0) + horas)
+      }
+    }
+    const totalOutrasAtividadesTics = [...outrasAtividadesTics.values()].reduce((a, h) => a + h, 0)
+
     const projetosDados = [...projectMap.entries()].sort((a, b) => a[0].localeCompare(b[0], 'pt-BR')).map(([projeto, item]) => {
       const colaboradoresIpcp = new Set(item.pessoas)
-      const externos = (frevoPorProjeto.get(projeto) || []).filter(p => !colaboradoresIpcp.has(p.nome)).filter(p => p.horas > 0)
+      const externos = (frevoPorProjeto.get(projeto) || []).filter(p => {
+        const nomeNormalizado = normNome(p.nome)
+        return !nomesTicsPcp.has(nomeNormalizado) && !colaboradoresIpcp.has(p.nome)
+      }).filter(p => p.horas > 0)
       const obsPartes = []
       if (item.observacoes) obsPartes.push(item.observacoes)
       if (externos.length) obsPartes.push(`Excluídas ${externos.reduce((a, p) => a + p.horas, 0).toFixed(1)} h de pessoas fora da base ISI TICs: ${externos.map(p => `${p.nome} (${p.horas.toFixed(1)} h)`).join('; ')}`)
       if (!obsPartes.length) obsPartes.push('Somente colaboradores ISI TICs considerados')
       const obs = obsPartes.join(' | ')
       const diferenca = item.alocado - item.meta
-      return [projeto, +(item.meta.toFixed(2)), +(item.alocado.toFixed(2)), +(diferenca.toFixed(2)), obs]
+      const outrasAtividades = [...outrasAtividadesTics.entries()].filter(([, h]) => h > 0).reduce((a, [, h]) => a + h, 0)
+      return [projeto, +(item.meta.toFixed(2)), +(item.alocado.toFixed(2)), +(diferenca.toFixed(2)), +(outrasAtividades.toFixed(2)), obs]
     })
 
     for (const [projeto, lancamentos] of frevoPorProjeto) {
@@ -381,6 +398,7 @@ export default function AlocacaoHoras({ isAdmin = false }) {
         null,
         0,
         null,
+        +(totalOutrasAtividadesTics.toFixed(2)),
         externos.length ? `Nenhum colaborador ISI TICs alocado. FREVO: ${externos.map(p => `${p.nome} (${p.horas.toFixed(1)} h)`).join('; ')}` : 'Nenhum colaborador ISI TICs alocado.',
       ])
     }
@@ -430,9 +448,9 @@ export default function AlocacaoHoras({ isAdmin = false }) {
     XLSX.utils.book_append_sheet(wb, ws, sheetName)
 
     const wsProjetos = XLSX.utils.aoa_to_sheet([projetosCab, ...projetosDados])
-    wsProjetos['!cols'] = [{ wch: 34 }, { wch: 24 }, { wch: 24 }, { wch: 18 }, { wch: 90 }]
+    wsProjetos['!cols'] = [{ wch: 34 }, { wch: 24 }, { wch: 28 }, { wch: 18 }, { wch: 30 }, { wch: 100 }]
     wsProjetos['!freeze'] = 'A2'
-    wsProjetos['!autofilter'] = { ref: `A1:E${projetosDados.length + 1}` }
+    wsProjetos['!autofilter'] = { ref: `A1:F${projetosDados.length + 1}` }
     XLSX.utils.book_append_sheet(wb, wsProjetos, 'Projetos')
 
     const rawBuffer = XLSX.write(wb, { bookType: 'xlsx', type: 'array' })
@@ -975,3 +993,4 @@ export default function AlocacaoHoras({ isAdmin = false }) {
     </div>
   )
 }
+
